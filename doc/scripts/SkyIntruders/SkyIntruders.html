@@ -306,7 +306,7 @@
    <h4 class="pidoc_subsectionTitle">3.3&emsp;Data integrity</h4>
 
 <ul class="pidoc_list">
-<li><strong>Orbital elements</strong> , from every source: each element line carries a modulo-10 checksum, verified on download. An element set that fails is dropped, and the console says how many were dropped. A download in which more than 5 % of the element sets fail is rejected as corrupt, and the next source, or the cache, is used instead.</li>
+<li><strong>Orbital elements</strong> , from every source: every element set is checked on download, field by field. The elements are requested in the OMM format, the only one that carries the satellites cataloged since August 2026. If the mirror you enter serves TLE files instead, the modulo-10 checksum of each element line is verified. An element set that fails is dropped, and the console says how many were dropped. A download in which more than 5 % of the element sets fail is rejected as corrupt, and the next source, or the cache, is used instead.</li>
 <li class="pidoc_spaced_list_item"><strong>CaeloWorks mirror</strong> : every file taken from the mirror is checked against its SHA-256 manifest, <span class="pidoc_code">tle/SHA256SUMS</span> . After one retry, a file that still does not match is not used; if the manifest cannot be fetched, no mirror file is used at all. CelesTrak or the cache is then used instead.</li>
 <li class="pidoc_spaced_list_item"><strong>VizieR, SkyBoT and the CelesTrak SATCAT</strong> publish no checksums. They are protected by HTTPS and by strict format validation: an answer that is not genuine catalog data, such as an error or maintenance page, is rejected, reported, and never cached.</li>
 </ul>

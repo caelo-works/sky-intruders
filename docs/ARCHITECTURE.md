@@ -39,8 +39,8 @@ pjsr/lib/TrailDetect.js      SITrailCore (pure: binning, adaptive threshold, Hou
                              run walking, refineGrid, faint weighted-Hough pass,
                              merge, photometry) + SITrailDetect (PI: detect /
                              detectDiff over an Image)
-pjsr/lib/Net.js              SITleNet (TLE + SATCAT download: disk cache, two-pass
-                             source list with a mirror, TLE checksum filter,
+pjsr/lib/Net.js              SITleNet (element + SATCAT download: disk cache, two-pass
+                             source list with a mirror, OMM / TLE integrity gate,
                              mirror SHA-256 manifest check, stale-cache fallback,
                              group merge with NORAD dedup, SATCAT parsers) and
                              SINet, the one HTTP text getter (+ pause) every fetch
@@ -49,7 +49,7 @@ pjsr/lib/Net.js              SITleNet (TLE + SATCAT download: disk cache, two-pa
 pjsr/lib/Params.js           DEFAULT_PARAMS, SI_DEFAULT_ACCENT and the pure
                              settings.json merge (siMergeSavedParams / SIParams);
                              the file I/O stays in the entry script
-pjsr/lib/SatMatch.js         SISatMatch — TLE parse/validate, SGP4 via satellite.js,
+pjsr/lib/SatMatch.js         SISatMatch — OMM CSV and TLE parse/validate, SGP4 via satellite.js,
                              Meeus sun + cylindrical Earth shadow, WGS84 observer,
                              TEME→J2000 rotation, topocentric RA/Dec, FOV crossing
                              scan, strict/loose trail assignment, orientation fit
@@ -328,7 +328,7 @@ half-max crossing falls outside the window counts as broad, and when broad
 stations outnumber measured ones `widthPx` is `null` (the veto's "too wide"
 sentinel). No measurable signal at all gives `widthPx = 0` (not vetoed).
 
-### Observer site and TLEs
+### Observer site and orbital elements
 
 Observer: the first frame whose headers carry a site wins —
 `SIFrameMeta.read` takes latitude from `SITELAT`, `OBSGEO-B`, `LAT-OBS`,
@@ -338,19 +338,35 @@ dialog fallback `observerLatDeg`/`observerLonDeg`/`observerAltM`. Without a
 site, satellite identification is disabled with a console warning;
 `observerSource` (`"headers"` | `"dialog"` | null) travels with the result.
 
-TLEs: `SITleNet.fetchMergedTleText(tleGroup, tleExtraGroups, <config>/tle,
-tleMaxAgeHours, tleBaseUrl)`. Per group, `fetchTle` serves the cache
-(`<group>.tle` + `<group>.meta.json`) when younger than the max age, else
+Elements: `SITleNet.fetchMergedElements(tleGroup, tleExtraGroups, <config>/tle,
+tleMaxAgeHours, tleBaseUrl)` → `{ info, elements }`. They are asked for in OMM
+CSV form: catalog numbers reached 100000 in August 2026, the TLE format has
+five columns for them, and CelesTrak leaves those objects out of its TLE
+output. Per group, `fetchElements` serves the cache (`<group>.csv` +
+`<group>.meta.json`) when younger than the max age, else
 walks the source list — `tleBaseUrl` first if set, then CelesTrak
-`gp.php?GROUP=<group>&FORMAT=tle`, then the mirror
-`raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/<group>.tle` — in
+`gp.php?GROUP=<group>&FORMAT=csv`, then the mirror
+`raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/<group>.csv` — in
 two passes (10 s per source, then 1.5 s pause and 25 s per source); a payload
-must parse as ≥ 1 TLE record before it may overwrite the cache; when every
+must hold ≥ 1 valid element set before it may overwrite the cache; when every
 source fails an expired cache is served with `stale: true`; only a missing
 cache throws. The `catalog` group exists only on the mirror (full GP
 aggregate), so CelesTrak-style templates are skipped for it. Extra groups that
-fail are warned and skipped; the merged text is NORAD-deduped
-(`mergeTleTexts`). The SATCAT (`satcat.csv`, same cache discipline, 7 days,
+fail are warned and skipped; the merged records are NORAD-deduped
+(`mergeElements`).
+
+Both forms are read, told apart by content (`SISatMatch.isOmm`), because a
+custom mirror may still serve TLE files; those are cached as `<group>.tle`. The
+descriptor's `format` (`"omm"` | `"tle"`) says which file it describes, and the
+file in the other form is removed. A descriptor without `format` was written by
+0.4.1 or earlier: its `.tle` file is never fresh, only a stale fallback.
+
+An OMM row becomes the record a TLE pair gives (`parseOmm` → `ommRecord`):
+satellite.js 5.0.0 initialises from element lines only, so the row is rewritten
+as two of them, with a placeholder where the catalog number goes. The real
+number is `noradId`, which everything downstream uses.
+
+The SATCAT (`satcat.csv`, same cache discipline, 7 days,
 sources CelesTrak then the mirror) gives owner/ops/type per NORAD id for flags
 and natures; failure leaves an empty map.
 
@@ -361,16 +377,18 @@ starting (case-insensitive) with `https://` — it returns `{ ok: false, code:
 three points: the dialog field (a non-https value is cleared, the parameter
 set to null and the status line says *"Mirror URL must start with https:// —
 ignored."*), `loadParams` (a saved non-https value is dropped) and
-`fetchTle` (skipped with the console warning *"custom mirror URL ignored: not
+`fetchElements` (skipped with the console warning *"custom mirror URL ignored: not
 https://"*).
 
-TLE checksum (every source): `SITleNet.tleLineChecksumOk(line)` checks the
+Integrity gate (every source, `screenPayload`). OMM CSV has no checksum: a row
+is dropped when it has the wrong number of fields, an unreadable or
+out-of-range value, or an impossible date, and reported as *"<group>: N
+element set(s) dropped (malformed)"*. TLE files: `SITleNet.tleLineChecksumOk(line)` checks the
 modulo-10 checksum of an element line (digits in columns 1–68 add their
 value, `-` adds 1, everything else 0; the sum mod 10 must equal column 69);
 `filterTleByChecksum(text)` → `{ text, kept, dropped }` drops every element
-set (name + line 1 + line 2) whose line 1 or line 2 fails. Dropped sets are
-reported as *"<group>: N element set(s) dropped (bad TLE checksum)"*; more
-than 5 % dropped rejects the whole payload as corrupt, so that source counts
+set (name + line 1 + line 2) whose line 1 or line 2 fails, reported as *"<group>: N element set(s) dropped (bad TLE checksum)"*. In both
+forms, more than 5 % dropped rejects the whole payload as corrupt, so that source counts
 as failed and the walk moves on (next source, then stale cache). The cache is
 only ever written from a filtered payload, so a cache read-back needs no
 second check.
@@ -378,7 +396,7 @@ second check.
 Mirror manifest: the CaeloWorks mirror publishes `tle/SHA256SUMS` (standard
 `sha256sum` output, `<64 lowercase hex>  <file name>`, names relative to
 `tle/`, regenerated at every snapshot over every file but itself and
-`.gitkeep`). Whenever a TLE group or `satcat.csv` comes from the mirror, the
+`.gitkeep`). Whenever an element group or `satcat.csv` comes from the mirror, the
 manifest is fetched (once per run, memoized), the SHA-256 of the downloaded
 bytes compared with its entry, and on a mismatch or a missing entry the
 manifest and the file are fetched **once** more (the CDN may briefly serve
@@ -386,12 +404,15 @@ files from two commits). Still no match: the mirror counts as failed for that
 file (*"mirror file <name> failed SHA-256 verification — not used"*) and the
 walk falls through to the next source or the stale cache. An unreachable
 manifest means no mirror file is used (*"mirror manifest unavailable — mirror
-not used"*). CelesTrak and a user mirror publish no manifest: TLS, the TLE
-checksum and the format checks are their protection. VizieR, SkyBoT and the
+not used"*). CelesTrak and a user mirror publish no manifest: TLS and
+the integrity gate above are their protection. VizieR, SkyBoT and the
 CelesTrak SATCAT publish no checksum either — TLS plus the body gates
 (`docs/TREASURE-HUNT.md`) and the SATCAT header check.
 
-### Matching (`SISatMatch.match(request, tleText)`)
+### Matching (`SISatMatch.match(request, catalog)`)
+
+`catalog` is the record list of `fetchMergedElements`, or the text of one
+element file in either form.
 
 Request: `observer {latDeg, lonDeg, altM}`, `frames[] {id, startUtc,
 exposureSec, fov {raDeg, decDeg, widthDeg, heightDeg, rotationDeg, hasWcs},
@@ -558,8 +579,8 @@ and all its predicted crossings as ghost lines.
 
 - `settings.json` — the parameter table above (full rewrite each save).
 - `history.json` — personal records history, one entry per analyzed night.
-- `tle/<group>.tle` + `tle/<group>.meta.json` (`fetchedUtc`, `sourceUrl`,
-  `count`); `tle/satcat.csv` + `tle/satcat.meta.json`.
+- `tle/<group>.csv` + `tle/<group>.meta.json` (`fetchedUtc`, `sourceUrl`,
+  `count`, `format`; `.tle` when a custom mirror served that form); `tle/satcat.csv` + `tle/satcat.meta.json`.
 - `treasure-cache/<key>.json` — Treasure Hunt cone-search answers, 30 days;
   keys are `<kind>_v3_<ra>_<dec>_<radius>_<max>` for VizieR and
   `asteroid-v3_<ra>_<dec>_<radius>_<epoch>` for SkyBoT (coordinates rounded to

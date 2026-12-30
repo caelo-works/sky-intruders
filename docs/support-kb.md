@@ -599,7 +599,16 @@ the night, so on old versions a bright late-night trail often came out
 "uncatalogued" simply because the object was never in the list. If a user on
 an old version reports many orange (satellite-candidate) trails late at night,
 the first answer is **update the script**; the fuller catalog usually names
-them. The larger download makes the first fetch of a session a little slower —
+them.
+
+**Versions 0.4.1 and earlier cannot name any satellite cataloged since August
+2026.** New satellites now get 6-digit catalog numbers, which the TLE format
+those versions read cannot carry. They are left out without any message: a trail
+from a recent launch comes out "uncatalogued". **Update the script**; later
+versions read the OMM format, which has them all. The first run after the
+update downloads the elements again even if the cache is recent.
+
+The larger download makes the first fetch of a session a little slower —
 normal, no action needed.
 
 If **every** source fails and a cache exists, the script uses the expired cache
@@ -682,9 +691,11 @@ network (or the service) is back.
 What the script verifies before it uses or caches a download:
 
 - **Orbital elements (every source: CelesTrak, the CaeloWorks mirror, a custom
-  mirror).** Each element line carries the standard modulo-10 checksum in its
-  last column. An element set whose line 1 or line 2 fails is **dropped**, and
-  the console says *"<group>: N element set(s) dropped (bad TLE checksum)"*. If
+  mirror).** They come as OMM CSV files, which have no checksum: every row is
+  checked field by field, and an unusable one is **dropped**; the console says
+  *"<group>: N element set(s) dropped (malformed)"*. A custom mirror may serve
+  TLE files instead: there the modulo-10 checksum of each element line is
+  verified, and the message ends with *"(bad TLE checksum)"*. If
   **more than 5 %** of the sets in one download fail, the whole download is
   rejected as corrupt: that source counts as failed and the next source (or the
   cache, possibly stale — 6.2) is used.
@@ -697,8 +708,8 @@ What the script verifies before it uses or caches a download:
   the next source or the cache takes over. If the manifest itself cannot be
   fetched, no mirror file is used at all: *"mirror manifest unavailable —
   mirror not used"*.
-- **CelesTrak and a custom mirror** publish no manifest: HTTPS, the TLE
-  checksum and the format checks are what protect them.
+- **CelesTrak and a custom mirror** publish no manifest: HTTPS and the
+  element checks above are what protect them.
 - **VizieR, SkyBoT and the CelesTrak SATCAT** publish no checksums at all.
   They are protected by HTTPS plus strict format validation (6.4): an answer
   that is not genuine catalog data is rejected and never cached.
@@ -853,12 +864,13 @@ The user will copy-paste. These are the messages, word for word.
   reached the download step (normally caught earlier, 3.3); it was skipped and
   the default sources were used. Fix: an `https://` address, or empty the
   field.
-- *"<group>: N element set(s) dropped (bad TLE checksum)"* (e.g. *"active: 3
-  element set(s) dropped (bad TLE checksum)"*) — N satellites failed the
-  element-line checksum and were left out; the rest of the group is used.
+- *"<group>: N element set(s) dropped (malformed)"* (e.g. *"active: 3 element
+  set(s) dropped (malformed)"*), or *"… (bad TLE checksum)"* on 0.4.1 and
+  earlier and with a custom mirror that serves TLE files — N satellites failed
+  the integrity check and were left out; the rest of the group is used.
   Harmless when occasional. If it repeats run after run, escalate (6.5).
-- *"<group>: payload rejected as corrupt: N of M element sets fail the TLE
-  checksum"* — more than 5% of the group failed its checksum, so the whole
+- *"<group>: payload rejected as corrupt: N of M element sets are malformed"*
+  (or *"… fail the TLE checksum"*) — more than 5% of the group failed, so the whole
   download was refused as damaged; the next source (or the cached copy) was
   used instead. Harmless once; if it repeats, escalate (6.5).
 - *"mirror manifest unavailable — mirror not used"* — the CaeloWorks mirror's
@@ -866,7 +878,7 @@ The user will copy-paste. These are the messages, word for word.
   trusted. CelesTrak or the cache was used instead. Harmless once; escalate if
   it persists.
 - *"mirror file <name> failed SHA-256 verification — not used"* (e.g.
-  `active.tle`, `satcat.csv`) — the file still did not match the manifest
+  `active.csv`, `satcat.csv`) — the file still did not match the manifest
   after one retry. CelesTrak or the cache was used instead. Escalate if it
   persists.
 - *"… refused: not an https:// URL"* (inside a fetch error) — the script
@@ -1053,7 +1065,7 @@ Two behaviours remain by design:
 | "Still nothing is identified, and my site is filled in" | No plate solve, and the orientation fallback gave up (fewer than 3 matching trails) | Plate-solve at least the **first** frame in the list. |
 | "Nothing is identified since one of my frames has a broken header" | On **0.2.1 or older**, one frame with a bad `DATE-OBS`/`EXPTIME` silently aborted the whole night's matching | Update the script: the bad frame is now reported (*"frame … : satellite matching failed"* / *"EXPTIME is 0"*) and the other frames are named. Then fix or drop that frame. |
 | "The satellite names look wrong" | Stale orbital elements, or a wrong longitude sign | Look for **`(STALE — network unreachable)`** in the console; if present, delete the `tle` folder in `.caeloworks/sky-intruders` and re-run. Then check the longitude sign. |
-| "It says 'unidentified satellite' / orange trail" | No catalog match — a fresh launch, a classified object, or debris | **This is a correct, honest answer, not a failure.** The script refuses to guess a name it cannot support. |
+| "It says 'unidentified satellite' / orange trail" | No catalog match — a fresh launch, a classified object, or debris. On **0.4.1 or older**: any satellite cataloged since August 2026 (6.2) | **This is a correct, honest answer, not a failure.** The script refuses to guess a name it cannot support. On 0.4.1 or older, update the script first. |
 | "Lowering the σ slider changed nothing" | Version **0.2.1 or earlier** — the slider did not affect a normal night run | Update the script. On the current version the slider drives the real threshold; going from 4.5 to 3.5 is a visible change. |
 
 ### 9.3 Treasure Hunt
@@ -1073,7 +1085,7 @@ Two behaviours remain by design:
 | The user says | It means | Tell them |
 |---|---|---|
 | "My custom mirror URL is ignored / disappears" | The address is not `https://` | Only https mirrors are accepted (status line: *"Mirror URL must start with https:// — ignored."*). Use the `https://` form of the address, or leave the field empty for the default sources. |
-| "The console says N element set(s) dropped (bad TLE checksum)" | A few element sets failed their checksum and were left out | Harmless: the other satellites are used, only the dropped ones cannot be named this run. If it repeats run after run on the same group, escalate with the console output. |
+| "The console says N element set(s) dropped (malformed)" or "(bad TLE checksum)" | A few element sets failed the integrity check and were left out | Harmless: the other satellites are used, only the dropped ones cannot be named this run. If it repeats run after run on the same group, escalate with the console output. |
 | "The console says mirror manifest unavailable / mirror file failed SHA-256 verification" | The CaeloWorks mirror could not be verified, so it was not used | No action: CelesTrak or the cache was used instead. If it persists over several runs (and especially if names go stale), escalate. |
 | "It takes 20 seconds before it finds any satellites" | CelesTrak timing out, mirror taking over | Normal. No action needed. |
 

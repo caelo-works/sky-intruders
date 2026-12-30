@@ -557,6 +557,202 @@ var SISatMatch = ( function()
    }
 
    // ------------------------------------------------------------------------
+   // OMM parsing. CelesTrak's CSV form of the same element sets, one row per
+   // object. It is the only form that carries the objects cataloged since
+   // August 2026: their catalog numbers start at 100000 and the TLE format
+   // has five columns for them. The SGP4 library only reads element lines, so
+   // each row is rewritten as a pair of them; the real catalog number travels
+   // in noradId, never in the lines.
+
+   var OMM_NUMERIC = [ "MEAN_MOTION", "ECCENTRICITY", "INCLINATION", "RA_OF_ASC_NODE",
+                       "ARG_OF_PERICENTER", "MEAN_ANOMALY", "BSTAR",
+                       "MEAN_MOTION_DOT", "MEAN_MOTION_DDOT" ];
+   var OMM_COLUMNS = [ "OBJECT_NAME", "OBJECT_ID", "EPOCH", "NORAD_CAT_ID" ].concat( OMM_NUMERIC );
+
+   function splitCsvRow( line )
+   {
+      if ( line.indexOf( '"' ) < 0 )
+         return line.split( "," );
+      var out = [], cur = "", quoted = false;
+      for ( var i = 0; i < line.length; ++i )
+      {
+         var c = line.charAt( i );
+         if ( quoted )
+         {
+            if ( c !== '"' )
+               cur += c;
+            else if ( line.charAt( i + 1 ) === '"' )
+            {
+               cur += '"';
+               ++i;
+            }
+            else
+               quoted = false;
+         }
+         else if ( c === '"' )
+            quoted = true;
+         else if ( c === "," )
+         {
+            out.push( cur );
+            cur = "";
+         }
+         else
+            cur += c;
+      }
+      out.push( cur );
+      return out;
+   }
+
+   // Column positions of an OMM CSV header line, or null when the line is not
+   // one (a TLE file, an error page, CelesTrak's plain-text messages).
+   function ommColumns( headerLine )
+   {
+      var names = splitCsvRow( trimRightWs( String( headerLine ) ) );
+      var cols = { width: names.length };
+      for ( var i = 0; i < OMM_COLUMNS.length; ++i )
+      {
+         var at = names.indexOf( OMM_COLUMNS[i] );
+         if ( at < 0 )
+            return null;
+         cols[ OMM_COLUMNS[i] ] = at;
+      }
+      return cols;
+   }
+
+   function isOmm( text )
+   {
+      var t = String( text );
+      var eol = t.indexOf( "\n" );
+      return ommColumns( eol < 0 ? t : t.substring( 0, eol ) ) !== null;
+   }
+
+   function padLeft( s, width, fill )
+   {
+      s = String( s );
+      while ( s.length < width )
+         s = fill + s;
+      return s;
+   }
+
+   // "2026-12-30T05:10:32.122848" -> "26364.21564957", or null.
+   function tleEpoch( iso )
+   {
+      var m = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d(?:\.\d*)?)Z?$/.exec( iso );
+      if ( !m )
+         return null;
+      var y = parseInt( m[1], 10 ), mo = parseInt( m[2], 10 ), d = parseInt( m[3], 10 );
+      var hh = parseInt( m[4], 10 ), mi = parseInt( m[5], 10 ), ss = parseFloat( m[6] );
+      var day = new Date( Date.UTC( y, mo - 1, d ) );
+      // Two-digit years span 1957-2056; Date.UTC rolls "02-30" over silently.
+      if ( y < 1957 || y > 2056 || day.getUTCMonth() !== mo - 1 || day.getUTCDate() !== d ||
+           hh > 23 || mi > 59 || ss >= 60 )
+         return null;
+      var doy = Math.round( ( day.getTime() - Date.UTC( y, 0, 1 ) )/86400000 ) + 1;
+      var frac = Math.min( Math.round( ( hh*3600 + mi*60 + ss )/86400*1e8 ), 99999999 );
+      return padLeft( y % 100, 2, "0" ) + padLeft( doy, 3, "0" ) + "." + padLeft( frac, 8, "0" );
+   }
+
+   // 0.00017180 -> " 17180-3" (assumed decimal point), or null out of range.
+   function tleExponent( v )
+   {
+      var parts = Math.abs( v ).toExponential( 4 ).split( "e" );
+      var exp = parseInt( parts[1], 10 ) + 1;
+      if ( v === 0 || exp < -9 )
+         return " 00000+0";
+      if ( exp > 9 )
+         return null;
+      return ( v < 0 ? "-" : " " ) + parts[0].replace( ".", "" ) +
+             ( exp < 0 ? "-" : "+" ) + Math.abs( exp );
+   }
+
+   // One OMM row -> the record parseTles builds, or null when it is unusable.
+   function ommRecord( fields, cols )
+   {
+      if ( fields.length !== cols.width )
+         return null;
+      var id = fields[ cols.NORAD_CAT_ID ].trim();
+      if ( !/^\d{1,9}$/.test( id ) || parseInt( id, 10 ) < 1 )
+         return null;
+      var v = {};
+      for ( var i = 0; i < OMM_NUMERIC.length; ++i )
+      {
+         var raw = fields[ cols[ OMM_NUMERIC[i] ] ].trim();
+         if ( !floatOK( raw ) )
+            return null;
+         v[ OMM_NUMERIC[i] ] = parseFloat( raw );
+      }
+      var epoch = tleEpoch( fields[ cols.EPOCH ].trim() );
+      var bstar = tleExponent( v.BSTAR );
+      var ddot = tleExponent( v.MEAN_MOTION_DDOT );
+      var dot = Math.abs( v.MEAN_MOTION_DOT ).toFixed( 8 );
+      var ecc = v.ECCENTRICITY.toFixed( 7 );
+      var motion = v.MEAN_MOTION.toFixed( 8 );
+      if ( epoch === null || bstar === null || ddot === null ||
+           dot.charAt( 0 ) !== "0" || ecc.substring( 0, 2 ) !== "0." ||
+           v.MEAN_MOTION <= 0 || motion.length > 11 )
+         return null;
+      var angles = [];
+      for ( var a = 2; a < 6; ++a )
+      {
+         var deg = v[ OMM_NUMERIC[a] ];
+         if ( deg < 0 || deg > 360 )
+            return null;
+         angles.push( padLeft( deg.toFixed( 4 ), 8, " " ) );
+      }
+      // Catalog number, designator and check digit are placeholders: the
+      // SGP4 library does not use them.
+      var line1 = "1 00000U          " + epoch + " " +
+                  ( v.MEAN_MOTION_DOT < 0 ? "-" : " " ) + dot.substring( 1 ) + " " +
+                  ddot + " " + bstar + " 0    00";
+      var line2 = "2 00000 " + angles[0] + " " + angles[1] + " " + ecc.substring( 2 ) + " " +
+                  angles[2] + " " + angles[3] + " " + padLeft( motion, 11, " " ) + "000000";
+      if ( !validTlePair( line1, line2 ) )
+         return null;
+      return { name: fields[ cols.OBJECT_NAME ].trim(),
+               noradId: parseInt( id, 10 ),
+               intlDes: fields[ cols.OBJECT_ID ].trim(),
+               line1: line1,
+               line2: line2 };
+   }
+
+   /*
+    * parseOmm( text ) -> { records, text, dropped }
+    * Every usable row of an OMM CSV file; text is the same file without the
+    * unusable rows (LF line ends). An input that is not OMM CSV has none.
+    */
+   function parseOmm( text )
+   {
+      var lines = String( text ).split( "\n" );
+      var cols = ommColumns( lines[0] );
+      var out = { records: [], text: "", dropped: 0 };
+      if ( cols === null )
+         return out;
+      var kept = [ trimRightWs( lines[0] ) ];
+      for ( var i = 1; i < lines.length; ++i )
+      {
+         var l = trimRightWs( lines[i] );
+         if ( l === "" )
+            continue;
+         var rec = ommRecord( splitCsvRow( l ), cols );
+         if ( rec === null )
+         {
+            ++out.dropped;
+            continue;
+         }
+         out.records.push( rec );
+         kept.push( l );
+      }
+      out.text = kept.join( "\n" ) + "\n";
+      return out;
+   }
+
+   // Element sets of one downloaded or cached file, whichever form it is in.
+   function parseElements( text )
+   {
+      return isOmm( text ) ? parseOmm( text ).records : parseTles( text );
+   }
+
+   // ------------------------------------------------------------------------
    // Propagation. satellite.js parses the TLE epoch at full precision
    // (unlike go-satellite, whose truncation the Go engine had to cancel),
    // and sgp4() accepts a fractional minute offset directly — so no epoch
@@ -1252,8 +1448,10 @@ var SISatMatch = ( function()
       return { id: fr.id, crossings: crossings };
    }
 
-   function match( request, tleText, source )
+   function match( request, catalog, source )
    {
+      // catalog: the text of one element file (TLE or OMM CSV), or the
+      // records SITleNet.fetchMergedElements already parsed.
       // Entry point: same contract as the Go sidecar's match command.
       // Returns a response object with error: null on success, or a bare
       // { error: "..." } on failure — it never throws on bad data.
@@ -1261,9 +1459,9 @@ var SISatMatch = ( function()
       // collected in errors: [{ frame, message }] and the frame is left out
       // of frames[]; the other frames are still matched, so one bad frame
       // never turns a whole night into a silent "nothing identified".
-      var tles = parseTles( tleText );
+      var tles = Array.isArray( catalog ) ? catalog : parseElements( catalog );
       if ( tles.length === 0 )
-         return { error: "match: catalog contains no valid TLE records" };
+         return { error: "match: catalog contains no valid element sets" };
       if ( !request || !request.observer || !request.frames )
          return { error: "match: request must have observer and frames" };
 
@@ -1303,6 +1501,9 @@ var SISatMatch = ( function()
 
    return {
       parseTles: parseTles,
+      isOmm: isOmm,
+      parseOmm: parseOmm,
+      parseElements: parseElements,
       match: match,
       fitOrientation: fitOrientation,
       useSgp4: function( lib ) { sgp4Lib = lib; },

@@ -26,14 +26,14 @@ assert.strictEqual(SITleNet.countTlePairs(tle3.split("\n").slice(1, 3).join("\n"
 const celestrak = SITleNet.DEFAULT_SOURCES[0];
 const mirror = SITleNet.DEFAULT_SOURCES[1];
 assert.strictEqual(SITleNet.buildUrl(celestrak, "starlink"),
-   "https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=tle", "{group} template");
+   "https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=csv", "{group} template");
 assert.strictEqual(SITleNet.buildUrl(mirror, "active"),
-   "https://raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/active.tle", "mirror template");
+   "https://raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/active.csv", "mirror template");
 assert.strictEqual(SITleNet.buildUrl(SITleNet.DEFAULT_BASE, "active"),
-   SITleNet.DEFAULT_BASE + "?GROUP=active&FORMAT=tle", "legacy bare base gets the query appended");
+   SITleNet.DEFAULT_BASE + "?GROUP=active&FORMAT=csv", "legacy bare base gets the query appended");
 assert.strictEqual(SITleNet.buildUrl(celestrak, "catalog"), null, "full catalog is never asked from gp.php");
 assert.strictEqual(SITleNet.buildUrl(mirror, "catalog"),
-   "https://raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/catalog.tle", "full catalog comes from the mirror");
+   "https://raw.githubusercontent.com/caelo-works/tle-mirror/main/tle/catalog.csv", "full catalog comes from the mirror");
 
 // --- parseSatcatInfo / parseSatcatOwners ---------------------------------
 const csv = [
@@ -62,14 +62,11 @@ assert.deepStrictEqual(SITleNet.parseSatcatInfo(""), {}, "empty CSV");
 
 console.log("net.test.js: all assertions passed");
 
-// mergeTleTexts: dedup by NORAD id, first occurrence wins, 3-line records
+// mergeElements: dedup by NORAD id, first occurrence wins, any id width
 {
-   const rec = (name, id) => name + "\n" +
-      "1 " + String(id).padStart(5, "0") + "U 62025E   06176.82412014  .00008885  00000-0  12808-3 0  3985\n" +
-      "2 " + String(id).padStart(5, "0") + " 058.5579 054.0425 0049651 218.8006 140.9556 15.03017460318111\n";
-   const merged = SITleNet.mergeTleTexts(rec("A", 6251) + rec("B", 6252) + rec("A-AGAIN", 6251) + rec("C", 6253));
-   assert.strictEqual(merged.count, 3, "duplicate NORAD id dropped");
-   assert.strictEqual(merged.text.split("\n").length, 9, "three 3-line records, no trailing newline");
-   assert.ok(merged.text.indexOf("A-AGAIN") < 0, "first occurrence wins");
-   assert.strictEqual(SITleNet.mergeTleTexts("").count, 0);
+   const rec = (name, id) => ({ name: name, noradId: id });
+   const merged = SITleNet.mergeElements([rec("A", 6251), rec("B", 101551), rec("A-AGAIN", 6251),
+                                          rec("C", 101552), rec("B-AGAIN", 101551)]);
+   assert.deepStrictEqual(merged.map((r) => r.name), ["A", "B", "C"], "first occurrence wins");
+   assert.deepStrictEqual(SITleNet.mergeElements([]), []);
 }

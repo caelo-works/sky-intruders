@@ -1,5 +1,5 @@
 // Network integrity rules of the download layer: HTTPS only (SINet.getText,
-// SINet.isHttpsUrl, the custom mirror in SITleNet.fetchTle). Deterministic:
+// SINet.isHttpsUrl, the custom mirror in SITleNet.fetchElements). Deterministic:
 // NetworkTransfer, File and the console are stubbed, nothing touches the
 // network.
 const assert = require("assert");
@@ -16,7 +16,8 @@ global.File = {
    directoryExists: () => true,
    createDirectory: () => {},
    readTextFile: (p) => files[p],
-   writeTextFile: (p, t) => { files[p] = t; }
+   writeTextFile: (p, t) => { files[p] = t; },
+   remove: (p) => { delete files[p]; }
 };
 
 // --- isHttpsUrl ------------------------------------------------------------
@@ -55,7 +56,7 @@ assert.strictEqual(constructed, 1, "https:// goes through NetworkTransfer");
 assert.strictEqual(okr.ok, true);
 assert.strictEqual(okr.text, "payload");
 
-// --- fetchTle skips a non-https custom mirror ------------------------------
+// --- fetchElements skips a non-https custom mirror ------------------------------
 {
    const seen = [];
    const realGetText = SINet.getText;
@@ -63,14 +64,14 @@ assert.strictEqual(okr.text, "payload");
    const savedPause = SINet.pause;
    SINet.pause = () => {};
    consoleLog.length = 0;
-   assert.throws(() => SITleNet.fetchTle("stations", "/cache-a", 12, "http://mirror.example/{group}.tle"),
+   assert.throws(() => SITleNet.fetchElements("stations", "/cache-a", 12, "http://mirror.example/{group}.tle"),
       /no source reachable/);
    assert.ok(seen.length > 0, "default sources still tried");
    assert.ok(seen.every((u) => u.indexOf("mirror.example") < 0), "http mirror never requested");
    assert.ok(consoleLog.indexOf("W custom mirror URL ignored: not https://") >= 0, "warning printed");
 
    seen.length = 0;
-   assert.throws(() => SITleNet.fetchTle("stations", "/cache-a", 12, "https://mirror.example/{group}.tle"));
+   assert.throws(() => SITleNet.fetchElements("stations", "/cache-a", 12, "https://mirror.example/{group}.tle"));
    assert.strictEqual(seen[0], "https://mirror.example/stations.tle", "https mirror tried first");
    SINet.getText = realGetText;
    SINet.pause = savedPause;
@@ -127,7 +128,7 @@ assert.strictEqual(SITleNet.tleLineChecksumOk(I1.substring(0, 68) + "X"), false,
    assert.deepStrictEqual(SITleNet.filterTleByChecksum(""), { text: "", kept: 0, dropped: 0 });
 }
 
-// Payload gate inside fetchTle: drop a few, reject above 5 %
+// Payload gate inside fetchElements: drop a few, reject above 5 %
 function genLine(prefix) {
    // a synthetic line with its check digit computed independently
    let s = 0;
@@ -153,7 +154,7 @@ function fetchWith(text, group) {
    SINet.pause = () => {};
    consoleLog.length = 0;
    SITleNet.resetMirrorManifest();
-   try { return { res: SITleNet.fetchTle(group, "/cache-b", 12), urls: urls }; }
+   try { return { res: SITleNet.fetchElements(group, "/cache-b", 12), urls: urls }; }
    catch (e) { return { err: e, urls: urls }; }
    finally { SINet.getText = realGetText; SINet.pause = savedPause; }
 }
@@ -287,21 +288,21 @@ for (const sums of [null, 404, "<html>Not Found</html>"])
          assert.deepStrictEqual(consoleLog, ["W mirror manifest unavailable — mirror not used"]);
       });
 
-// End to end through fetchTle: CelesTrak down, mirror fails verification ->
+// End to end through fetchElements: CelesTrak down, mirror fails verification ->
 // stale cache served; mirror verified -> fresh mirror payload cached
 {
    files["/cache-c/active.tle"] = otherTle;
    files["/cache-c/active.meta.json"] = JSON.stringify({ fetchedUtc: "2020-01-01T00:00:00Z",
       sourceUrl: "old", count: 1 });
-   withNet({ [SUMS]: [manifestFor({ "active.tle": otherTle })], [MIRROR + "active.tle"]: [goodTle] }, () => {
-      const r = SITleNet.fetchTle("active", "/cache-c", 12);
+   withNet({ [SUMS]: [manifestFor({ "active.csv": otherTle })], [MIRROR + "active.csv"]: [goodTle] }, () => {
+      const r = SITleNet.fetchElements("active", "/cache-c", 12);
       assert.strictEqual(r.stale, true, "tampered mirror file not used, stale cache served");
       assert.strictEqual(files["/cache-c/active.tle"], otherTle, "cache untouched");
    });
-   withNet({ [SUMS]: [manifestFor({ "active.tle": goodTle })], [MIRROR + "active.tle"]: [goodTle] }, () => {
-      const r = SITleNet.fetchTle("active", "/cache-c", 12);
+   withNet({ [SUMS]: [manifestFor({ "active.csv": goodTle })], [MIRROR + "active.csv"]: [goodTle] }, () => {
+      const r = SITleNet.fetchElements("active", "/cache-c", 12);
       assert.strictEqual(r.fromCache, false);
-      assert.strictEqual(r.sourceUrl, MIRROR + "active.tle");
+      assert.strictEqual(r.sourceUrl, MIRROR + "active.csv");
       assert.strictEqual(r.count, 1);
    });
 }

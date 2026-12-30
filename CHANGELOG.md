@@ -4,6 +4,31 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+**Validation so far**: Node harness only, on real CelesTrak files of
+2026-12-30. Four 12-degree test fields matched against the full catalog: the
+101 satellite passes 0.4.1 predicts are all found again, within 0.0002 degree,
+plus 7 passes of satellites with 6-digit numbers. Not yet run in PixInsight.
+
+### Fixed
+
+- Satellites cataloged since August 2026 were never identified. Their catalog
+  numbers have six digits, which the TLE format cannot carry, so CelesTrak
+  leaves them out of the TLE files the script was reading, without any message:
+  1,319 of the 17,034 active satellites on 2026-12-30, and every recent launch.
+  Orbital elements are now read in the OMM CSV format, from CelesTrak and from
+  the CaeloWorks mirror. Results for the other satellites do not change.
+
+### Changed
+
+- The element cache holds `<group>.csv` files. A cache written by 0.4.1 or
+  earlier is downloaded again on the first run, and is still used if no source
+  answers. A custom mirror that serves TLE files keeps working, without the
+  6-digit satellites.
+- OMM files have no checksum: each element set is checked field by field, with
+  the same 5 % rejection threshold. TLE files keep their checksum test.
+
 ## [0.4.1] - 2026-10-31
 
 PixInsight 1.9.6 compatibility. Refs #22.
