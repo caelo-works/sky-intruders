@@ -218,8 +218,11 @@ it (the French interface opens the French page).
 
 \list [spaced] {
 
-{ \s { Orbital elements } , from every source: each element line carries a
-modulo-10 checksum, verified on download. An element set that fails is
+{ \s { Orbital elements } , from every source: every element set is
+checked on download, field by field. The elements are requested in the OMM
+format, the only one that carries the satellites cataloged since August 2026.
+If the mirror you enter serves TLE files instead, the modulo-10 checksum of
+each element line is verified. An element set that fails is
 dropped, and the console says how many were dropped. A download in which more
 than 5 \% of the element sets fail is rejected as corrupt, and the next
 source, or the cache, is used instead. }

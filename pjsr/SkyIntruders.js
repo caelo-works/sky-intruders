@@ -1026,13 +1026,12 @@ function runAnalysisIn( files, params, run )
    else
       try
       {
-         console.writeln( "Fetching TLE catalog (group: " + params.tleGroup + ")…" );
+         console.writeln( "Fetching satellite catalog (group: " + params.tleGroup + ")…" );
          SIProf.start( "TLE fetch (+extras)" );
-         var merged = SITleNet.fetchMergedTleText( params.tleGroup, params.tleExtraGroups,
-                                                   configDir() + "/tle", params.tleMaxAgeHours,
-                                                   params.tleBaseUrl,
-                                                   function( info ) { tleInfo = info; } );
-         var tleText = merged.text;
+         var merged = SITleNet.fetchMergedElements( params.tleGroup, params.tleExtraGroups,
+                                                    configDir() + "/tle", params.tleMaxAgeHours,
+                                                    params.tleBaseUrl,
+                                                    function( info ) { tleInfo = info; } );
          SIProf.end( "TLE fetch (+extras)" );
          var fovOverride = ( set != null ) ? set.refMeta.wcs.fov() : null;
          var req = buildMatchRequest( frames, observer, params, fovOverride );
@@ -1040,7 +1039,7 @@ function runAnalysisIn( files, params, run )
          {
             console.writeln( "Cross-matching " + req.frames.length + " frame window(s)…" );
             SIProf.start( "SGP4 cross-match" );
-            matchResponse = SISatMatch.match( req, tleText );
+            matchResponse = SISatMatch.match( req, merged.elements );
             SIProf.end( "SGP4 cross-match" );
             if ( matchResponse.error )
                console.warningln( SKYINTRUDERS_TITLE + ": satellite matching failed — " +

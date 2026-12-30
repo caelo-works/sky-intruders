@@ -46,7 +46,7 @@ deep-sky neighbors for context — plus a standalone illustrated HTML post.
 
 | | |
 |---|---|
-| 🛰️ **Named satellites** | Trails cross-matched against CelesTrak TLEs (active + recent launches, merged and cached) propagated with SGP4; identification survives missing plate solves via a field-orientation fit, and each match carries a confidence grade |
+| 🛰️ **Named satellites** | Trails cross-matched against CelesTrak orbital elements (active + recent launches, merged and cached) propagated with SGP4; identification survives missing plate solves via a field-orientation fit, and each match carries a confidence grade |
 | ☄️ **Meteors & movers** | Unmatched trails tested against the active IAU shower radiants; coherent slow drift across frames flagged as asteroid candidates; parallel bundles grouped into satellite trains or planes |
 | 🖼️ **Annotated composite** | The night's best frame (quality-scored) with every streak highlighted and labeled — name, country flag from the satellite catalog, altitude · angular speed · launch year · status — with label collision avoidance; optional ghost layer for predicted crossers |
 | 💎 **Honest captures** | Treasure Hunt measures an aperture detection at every catalog position, with decoy apertures and per-type magnitude consistency as false-alarm guards — a mag-20 asteroid in the field is never sold as "captured" |
@@ -152,10 +152,12 @@ rows); nothing is ever executed.
 
 ## Data integrity
 
-- **Orbital elements** — every element line carries a modulo-10 checksum,
-  verified whatever the source. An element set that fails is dropped (the
-  console says how many); a download where more than 5 % fail is rejected as
-  corrupt and the next source, or the cache, is used.
+- **Orbital elements** — downloaded in OMM CSV form, the only one that carries
+  the satellites cataloged since August 2026. Every element set is checked
+  field by field, whatever the source (a custom mirror may also serve TLE
+  files: their modulo-10 checksum is verified). A set that fails is dropped
+  (the console says how many); a download where more than 5 % fail is rejected
+  as corrupt and the next source, or the cache, is used.
 - **CaeloWorks mirror** — every file downloaded from it is checked against the
   mirror's SHA-256 manifest (`tle/SHA256SUMS`). After one retry, a file that
   still does not match, or a manifest that cannot be fetched, means the mirror

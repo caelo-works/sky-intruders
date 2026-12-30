@@ -241,9 +241,11 @@ quand vous cliquez dessus (l'interface en anglais ouvre la page en anglais).
 
 \list [spaced] {
 
-{ \s { Éléments orbitaux } , quelle que soit la source : chaque ligne
-d'éléments porte une somme de contrôle modulo 10, vérifiée au
-téléchargement. Un jeu d'éléments qui échoue est écarté, et la console indique
+{ \s { Éléments orbitaux } , quelle que soit la source : chaque jeu
+d'éléments est contrôlé au téléchargement, champ par champ. Les éléments sont
+demandés au format OMM, le seul qui contienne les satellites catalogués depuis
+août 2026. Si le miroir que vous saisissez fournit des fichiers TLE, la somme
+de contrôle modulo 10 de chaque ligne d'éléments est vérifiée. Un jeu d'éléments qui échoue est écarté, et la console indique
 combien l'ont été. Un téléchargement dans lequel plus de 5 \% des jeux
 d'éléments échouent est rejeté comme corrompu, et la source suivante, ou le
 cache, est utilisée à la place. }

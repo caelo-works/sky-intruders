@@ -1,19 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 /*
- * Net.js — TLE catalog download through PixInsight's NetworkTransfer.
+ * Net.js — orbital element download through PixInsight's NetworkTransfer.
  *
- * Replaces the former Go sidecar's fetch-tle command with the same
- * semantics: disk cache (<cacheDir>/<group>.tle + <group>.meta.json),
- * serve-from-cache under max age, 3 attempts with backoff, payload
- * validated as TLE before it may overwrite a good cache, and stale-cache
- * fallback when the network is unreachable.
+ * Disk cache (<cacheDir>/<group>.csv + <group>.meta.json), serve-from-cache
+ * under max age, two passes over the source list, payload validated before it
+ * may overwrite a good cache, and stale-cache fallback when the network is
+ * unreachable.
+ *
+ * Elements are asked for in OMM CSV form. The TLE form has five columns for
+ * the catalog number, so CelesTrak leaves out of it every object cataloged
+ * since August 2026 (numbers from 100000 on). A custom mirror may still serve
+ * TLE files: both forms are read, told apart by content.
  *
  * NetworkTransfer was probed on PixInsight 1.9.4 under #engine v8
  * (tests/probe-networktransfer.js): setURL/download/onDownloadDataAvailable
  * and setConnectionTimeout all work.
  *
- * Integrity: HTTPS only (SINet.getText refuses anything else), the TLE
- * modulo-10 checksum on every element set from every source, and for the
+ * Integrity: HTTPS only (SINet.getText refuses anything else), every element
+ * set checked (field by field in OMM form, which has no checksum; modulo-10
+ * checksum in TLE form), and for the
  * CaeloWorks mirror the SHA-256 of each downloaded file checked against the
  * mirror's tle/SHA256SUMS manifest (native CryptographicHash over the raw
  * downloaded bytes).
@@ -23,7 +28,7 @@ var SITleNet = ( function()
 {
    var DEFAULT_BASE = "https://celestrak.org/NORAD/elements/gp.php";
 
-   // Ordered TLE sources tried in turn ({group} placeholder). CelesTrak is the
+   // Ordered element sources tried in turn ({group} placeholder). CelesTrak is the
    // canonical, freshest source; the caelo-works mirror (a scheduled GitHub
    // Action snapshot, served from raw.githubusercontent.com) is the fallback
    // for networks that cannot reach celestrak.org.
@@ -31,8 +36,8 @@ var SITleNet = ( function()
    var MIRROR_MANIFEST_URL = MIRROR_BASE + "SHA256SUMS";
 
    var DEFAULT_SOURCES = [
-      "https://celestrak.org/NORAD/elements/gp.php?GROUP={group}&FORMAT=tle",
-      MIRROR_BASE + "{group}.tle"
+      "https://celestrak.org/NORAD/elements/gp.php?GROUP={group}&FORMAT=csv",
+      MIRROR_BASE + "{group}.csv"
    ];
 
    // --- CaeloWorks mirror SHA-256 manifest ----------------------------------
@@ -204,26 +209,41 @@ var SITleNet = ( function()
 
    // Above this fraction of failing element sets the whole payload is
    // treated as corrupt rather than trimmed.
-   var TLE_CHECKSUM_MAX_BAD_FRACTION = 0.05;
+   var MAX_BAD_FRACTION = 0.05;
 
-   // Checksum gate of a downloaded TLE payload. -> { text, count } with the
-   // bad sets dropped, or { error } when the payload as a whole is rejected.
-   function screenTlePayload( group, text )
+   // Integrity gate of a downloaded element file, OMM CSV or TLE.
+   // -> { text, count, format: "omm"|"tle" } with the bad sets dropped, or
+   // { error } when the payload as a whole is rejected.
+   function screenPayload( group, text )
    {
-      var f = filterTleByChecksum( text );
+      var omm = SISatMatch.isOmm( text );
+      var f;
+      if ( omm )
+      {
+         var p = SISatMatch.parseOmm( text );
+         f = { text: p.text, kept: p.records.length, dropped: p.dropped };
+      }
+      else
+         f = filterTleByChecksum( text );
       var total = f.kept + f.dropped;
-      if ( f.dropped > 0 && f.dropped > TLE_CHECKSUM_MAX_BAD_FRACTION*total )
+      if ( f.dropped > 0 && f.dropped > MAX_BAD_FRACTION*total )
       {
          var why = "payload rejected as corrupt: " + f.dropped + " of " + total +
-                   " element sets fail the TLE checksum";
+                   " element sets " + ( omm ? "are malformed" : "fail the TLE checksum" );
          console.warningln( group + ": " + why );
          return { error: why };
       }
       if ( f.kept < 1 )
-         return { error: "payload is not TLE data (0 valid records)" };
+         return { error: "payload is not orbital element data (0 valid records)" };
       if ( f.dropped > 0 )
-         console.warningln( group + ": " + f.dropped + " element set(s) dropped (bad TLE checksum)" );
-      return { text: f.text, count: f.kept };
+         console.warningln( group + ": " + f.dropped + " element set(s) dropped (" +
+                            ( omm ? "malformed" : "bad TLE checksum" ) + ")" );
+      return { text: f.text, count: f.kept, format: omm ? "omm" : "tle" };
+   }
+
+   function elementsPath( cacheDir, group, format )
+   {
+      return cacheDir + "/" + group + ( format == "omm" ? ".csv" : ".tle" );
    }
 
    function readMeta( path )
@@ -242,18 +262,18 @@ var SITleNet = ( function()
       // "catalog" is a mirror-side aggregate of the full GP catalog: it is
       // not a gp.php GROUP, and CelesTrak retired its single-file catalog
       // download. Skip CelesTrak-style sources for it; the mirror template
-      // resolves {group} to the real tle/catalog.tle snapshot.
+      // resolves {group} to the real tle/catalog.csv snapshot.
       if ( group == "catalog" && template.indexOf( "gp.php" ) >= 0 )
          return null;
       // A "{group}" template is used as-is; a bare base (legacy) gets the
       // CelesTrak query appended.
       if ( template.indexOf( "{group}" ) >= 0 )
          return template.replace( "{group}", group );
-      return template + "?GROUP=" + group + "&FORMAT=tle";
+      return template + "?GROUP=" + group + "&FORMAT=csv";
    }
 
    // One pass over all sources with a given timeout: the first that yields a
-   // valid TLE payload wins. Returns { url, text, count } or { error }.
+   // valid payload wins. Returns { url, text, count, format } or { error }.
    function fetchPass( sources, group, timeoutSec )
    {
       var lastError = "";
@@ -268,39 +288,44 @@ var SITleNet = ( function()
             lastError = r.error || ( "HTTP " + r.code );
             continue;
          }
-         var screened = screenTlePayload( group, r.text );
+         var screened = screenPayload( group, r.text );
          if ( screened.error )
          {
             lastError = screened.error;
             continue;
          }
-         return { url: url, text: screened.text, count: screened.count };
+         return { url: url, text: screened.text, count: screened.count,
+                  format: screened.format };
       }
       return { error: lastError };
    }
 
    /*
-    * fetchTle( group, cacheDir, maxAgeHours[, baseUrl] )
-    * -> { tlePath, count, fetchedUtc, fromCache, stale?, sourceUrl }
+    * fetchElements( group, cacheDir, maxAgeHours[, baseUrl] )
+    * -> { path, count, fetchedUtc, fromCache, stale?, sourceUrl }
     * Tries each source in order (an optional baseUrl is tried first), caches
-    * the first valid TLE payload, and falls back to a stale cache if every
+    * the first valid payload, and falls back to a stale cache if every
     * source fails. Throws only when nothing (fresh, downloaded or stale) works.
     */
-   function fetchTle( group, cacheDir, maxAgeHours, baseUrl )
+   function fetchElements( group, cacheDir, maxAgeHours, baseUrl )
    {
       if ( !group || !group.match( /^[A-Za-z0-9_-]+$/ ) )
-         throw new Error( "fetch-tle: invalid group name: " + group );
+         throw new Error( "fetch-elements: invalid group name: " + group );
 
-      var tlePath = cacheDir + "/" + group + ".tle";
+      // A descriptor without a format was written by a version up to 0.4.1,
+      // next to a .tle file: good enough offline, but never fresh, because it
+      // lacks the objects numbered from 100000 on.
       var metaPath = cacheDir + "/" + group + ".meta.json";
       var meta = readMeta( metaPath );
+      var cached = ( meta != null ) ? elementsPath( cacheDir, group, meta.format ) : null;
+      if ( cached != null && !File.exists( cached ) )
+         cached = null;
 
-      // Fresh cache wins.
-      if ( meta != null && File.exists( tlePath ) )
+      if ( cached != null && meta.format )
       {
          var ageHours = ( Date.now() - Date.parse( meta.fetchedUtc ) ) / 3600000;
          if ( isFinite( ageHours ) && ageHours >= 0 && ageHours <= maxAgeHours )
-            return { tlePath: tlePath, count: meta.count, fetchedUtc: meta.fetchedUtc,
+            return { path: cached, count: meta.count, fetchedUtc: meta.fetchedUtc,
                      fromCache: true, sourceUrl: meta.sourceUrl };
       }
 
@@ -324,20 +349,30 @@ var SITleNet = ( function()
          if ( !File.directoryExists( cacheDir ) )
             File.createDirectory( cacheDir, true );
          var fetchedUtc = ( new Date ).toISOString();
-         File.writeTextFile( tlePath, got.text );
+         var path = elementsPath( cacheDir, group, got.format );
+         File.writeTextFile( path, got.text );
          File.writeTextFile( metaPath, JSON.stringify(
-            { fetchedUtc: fetchedUtc, sourceUrl: got.url, count: got.count }, null, 2 ) );
-         return { tlePath: tlePath, count: got.count, fetchedUtc: fetchedUtc,
+            { fetchedUtc: fetchedUtc, sourceUrl: got.url, count: got.count,
+              format: got.format }, null, 2 ) );
+         // The descriptor describes one file. The copy in the other form is
+         // out of date, and an older version would take it for a fresh one.
+         try
+         {
+            var other = elementsPath( cacheDir, group, got.format == "omm" ? "tle" : "omm" );
+            if ( File.exists( other ) )
+               File.remove( other );
+         }
+         catch ( e ) {}
+         return { path: path, count: got.count, fetchedUtc: fetchedUtc,
                   fromCache: false, sourceUrl: got.url };
       }
-      var lastError = got.error;
 
       // Every source failed: an expired cache is better than nothing.
-      if ( meta != null && File.exists( tlePath ) )
-         return { tlePath: tlePath, count: meta.count, fetchedUtc: meta.fetchedUtc,
+      if ( cached != null )
+         return { path: cached, count: meta.count, fetchedUtc: meta.fetchedUtc,
                   fromCache: true, stale: true, sourceUrl: meta.sourceUrl };
 
-      throw new Error( "fetch-tle: no source reachable and no cache available: " + lastError );
+      throw new Error( "fetch-elements: no source reachable and no cache available: " + got.error );
    }
 
    // SATCAT sources — the catalog CSV whose OWNER field maps every NORAD id
@@ -350,7 +385,7 @@ var SITleNet = ( function()
    /*
     * fetchSatcat( cacheDir, maxAgeHours )
     * -> { path, fromCache, stale? } or null when unreachable and uncached.
-    * Same cache/two-pass/stale discipline as fetchTle; never throws (country
+    * Same cache/two-pass/stale discipline as fetchElements; never throws (country
     * chips are decoration, a failure must not abort an analysis).
     */
    function fetchSatcat( cacheDir, maxAgeHours )
@@ -441,74 +476,73 @@ var SITleNet = ( function()
       return out;
    }
 
-   // Dedup a concatenated TLE text by NORAD id — first occurrence wins, so
-   // list the primary group first. Returns { text, count }. Pure (parses
-   // through SISatMatch.parseTles, resolved at call time).
-   function mergeTleTexts( text )
+   // Dedup element records by NORAD id — first occurrence wins, so list the
+   // primary group first. Pure.
+   function mergeElements( records )
    {
-      var parsed = SISatMatch.parseTles( text );
       var seenIds = {};
-      var rebuilt = [];
-      for ( var pt = 0; pt < parsed.length; ++pt )
-         if ( !seenIds[ parsed[ pt ].noradId ] )
+      var out = [];
+      for ( var i = 0; i < records.length; ++i )
+         if ( !seenIds[ records[ i ].noradId ] )
          {
-            seenIds[ parsed[ pt ].noradId ] = true;
-            rebuilt.push( parsed[ pt ].name + "\n" + parsed[ pt ].line1 + "\n" + parsed[ pt ].line2 );
+            seenIds[ records[ i ].noradId ] = true;
+            out.push( records[ i ] );
          }
-      return { text: rebuilt.join( "\n" ), count: rebuilt.length };
+      return out;
    }
 
    // The catalog a run matches against: the primary group, then every extra
    // group appended (a failing extra is reported and skipped), then — only
    // when extras were requested — one dedup by NORAD id, with info.count
    // updated to the merged size. Console lines are the run log the user
-   // reads. Returns { info, text }; throws when the primary fetch fails.
+   // reads. Returns { info, elements }, elements being the records
+   // SISatMatch.match takes; throws when the primary fetch fails.
    // onInfo( info ), when given, is called as soon as the primary fetch
    // has succeeded, so a caller keeps the catalog descriptor even when a
    // later step throws.
-   function fetchMergedTleText( group, extraGroups, cacheDir, maxAgeHours, baseUrl, onInfo )
+   function fetchMergedElements( group, extraGroups, cacheDir, maxAgeHours, baseUrl, onInfo )
    {
       // A new run: the mirror manifest is fetched again (once) if needed.
       resetMirrorManifest();
-      var info = fetchTle( group, cacheDir, maxAgeHours, baseUrl );
+      var info = fetchElements( group, cacheDir, maxAgeHours, baseUrl );
       if ( onInfo )
          onInfo( info );
       console.writeln( format( "   %d satellites, %s%s", info.count,
                                info.fromCache ? "from cache" : "fresh download",
                                info.stale ? " (STALE \u2014 network unreachable)" : "" ) );
-      var text = File.readTextFile( info.tlePath );
+      var elements = SISatMatch.parseElements( File.readTextFile( info.path ) );
       if ( extraGroups && extraGroups.length > 0 )
       {
          for ( var xg = 0; xg < extraGroups.length; ++xg )
             try
             {
-               var ext = fetchTle( extraGroups[ xg ], cacheDir, maxAgeHours, baseUrl );
-               text += "\n" + File.readTextFile( ext.tlePath );
+               var ext = fetchElements( extraGroups[ xg ], cacheDir, maxAgeHours, baseUrl );
+               elements = elements.concat(
+                  SISatMatch.parseElements( File.readTextFile( ext.path ) ) );
                console.writeln( format( "   + %s: %d satellites", extraGroups[ xg ], ext.count ) );
             }
             catch ( eg )
             {
                console.warningln( "   + " + extraGroups[ xg ] + ": " + eg.message );
             }
-         var merged = mergeTleTexts( text );
-         text = merged.text;
-         info.count = merged.count;
-         console.writeln( format( "   = %d satellites after merge/dedup", merged.count ) );
+         elements = mergeElements( elements );
+         info.count = elements.length;
+         console.writeln( format( "   = %d satellites after merge/dedup", info.count ) );
       }
-      return { info: info, text: text };
+      return { info: info, elements: elements };
    }
 
    return {
-      fetchTle: fetchTle,
-      fetchMergedTleText: fetchMergedTleText,
-      mergeTleTexts: mergeTleTexts,
+      fetchElements: fetchElements,
+      fetchMergedElements: fetchMergedElements,
+      mergeElements: mergeElements,
       fetchSatcat: fetchSatcat,
       parseSatcatInfo: parseSatcatInfo,
       parseSatcatOwners: parseSatcatOwners,
       countTlePairs: countTlePairs,
       tleLineChecksumOk: tleLineChecksumOk,
       filterTleByChecksum: filterTleByChecksum,
-      TLE_CHECKSUM_MAX_BAD_FRACTION: TLE_CHECKSUM_MAX_BAD_FRACTION,
+      MAX_BAD_FRACTION: MAX_BAD_FRACTION,
       buildUrl: buildUrl,
       parseSha256Sums: parseSha256Sums,
       getVerified: getVerified,
